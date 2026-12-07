@@ -21,7 +21,7 @@ for style in "${STYLES[@]}"; do
         url="${BASE_URL}/MaterialSymbols${style}${ENCODED_AXES}.${ext}"
         out="${SCRIPT_DIR}/MaterialSymbols${style}.${ext}"
         echo "Downloading MaterialSymbols${style}.${ext} ..."
-        curl -fgL --retry 3 -o "$out" "$url"
+        /usr/bin/curl -fgL --retry 3 --proto =https --proto-redir =https --max-filesize 268435456 -o "$out" "$url"
     done
 done
 
@@ -30,7 +30,7 @@ done
 # response has an XSSI guard ")]}'" prefix which we strip to leave valid JSON.
 echo "Downloading material_symbols_metadata.json ..."
 META_URL="https://fonts.google.com/metadata/icons?key=material_symbols&incomplete=true"
-curl -fgL --retry 3 -o "${SCRIPT_DIR}/material_symbols_metadata.raw" "$META_URL"
+/usr/bin/curl -fgL --retry 3 --proto =https --proto-redir =https --max-filesize 268435456 -o "${SCRIPT_DIR}/material_symbols_metadata.raw" "$META_URL"
 python3 -c "import sys; d=open('${SCRIPT_DIR}/material_symbols_metadata.raw').read(); open('${SCRIPT_DIR}/material_symbols_metadata.json','w').write(d[d.find('{'):])"
 rm -f "${SCRIPT_DIR}/material_symbols_metadata.raw"
 

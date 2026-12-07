@@ -118,6 +118,8 @@ def download(url, dest, quiet=False):
     print("Downloading %s ..." % os.path.basename(dest))
     result = subprocess.run([
         "/usr/bin/curl", "-fgL", "--retry", "3",
+        # https only, redirects included, and a size far above any font or table here.
+        "--proto", "=https", "--proto-redir", "=https", "--max-filesize", "268435456",
         "--connect-timeout", "30", "--max-time", "900", "--show-error",
         "--silent" if quiet else "--progress-bar",
         "-o", dest, url,
