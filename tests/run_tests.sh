@@ -613,6 +613,30 @@ if [ -f ./material/MaterialSymbolsOutlined.ttf ]; then
 fi
 
 echo ""
+echo "=== Test 45: a code point above U+10FFFF is refused, not cut to 32 bits ==="
+# 0x100000041 used to wrap to 0x41 and render 'A'.
+if "$BIN_DIR/glyphsvg" --font=Helvetica 0x100000041 100 --output="$TEST_DIR/wrapped.svg" >/dev/null 2>&1; then
+    report 1
+    echo "(exited 0)"
+elif [ -f "$TEST_DIR/wrapped.svg" ]; then
+    report 1
+    echo "(wrote a file)"
+else
+    report 0
+fi
+
+echo ""
+echo "=== Test 46: a size that is not a finite, sane number is refused ==="
+T46_OK=1
+for T46_SIZE in nan inf -5 1e300; do
+    if "$BIN_DIR/glyphsvg" --font=Helvetica A "$T46_SIZE" --output="$TEST_DIR/badsize.svg" >/dev/null 2>&1; then
+        T46_OK=0
+        echo "(size $T46_SIZE accepted)"
+    fi
+done
+if [ "$T46_OK" = "1" ] && [ ! -f "$TEST_DIR/badsize.svg" ]; then report 0; else report 1; fi
+
+echo ""
 if [ "$FAILURES" -eq 0 ]; then
     echo "=== All tests passed ==="
 else

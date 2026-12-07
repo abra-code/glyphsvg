@@ -5,6 +5,7 @@
 #import <string.h>
 #import <math.h>
 #import <sys/stat.h>
+#import <unistd.h>
 #import <mach-o/dyld.h>
 
 #define GLYPHSVG_VERSION "1.1"
@@ -266,11 +267,33 @@ static void getCharLabel(const char *charString, int charIdx, uint32_t *outCp, c
     }
 }
 
-static void writeSVG(FILE *fp, double size, CGRect bounds, const char *pathD) {
+// Returns 0 on success, -1 when the stream reported a write error.
+static int writeSVG(FILE *fp, double size, CGRect bounds, const char *pathD) {
     fprintf(fp, "<svg width=\"%.0f\" height=\"%.0f\" viewBox=\"%.2f %.2f %.2f %.2f\" xmlns=\"http://www.w3.org/2000/svg\">\n",
             size, size, bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height);
     fprintf(fp, "  <path d=\"%s\" fill=\"currentColor\"/>\n", pathD);
     fprintf(fp, "</svg>\n");
+    return ferror(fp) ? -1 : 0;
+}
+
+// Writes one SVG file: a write or close failure is reported, the cut file is removed and -1
+// returned, so a full disk never leaves a truncated SVG that looks like a result.
+static int writeSVGFile(const char *path, double size, CGRect bounds, const char *pathD) {
+    FILE *fp = fopen(path, "w");
+    if (fp == NULL) {
+        fprintf(stderr, "Error: Cannot open file %s for writing\n", path);
+        return -1;
+    }
+    int failed = writeSVG(fp, size, bounds, pathD);
+    if (fclose(fp) != 0) failed = -1;
+    if (failed) {
+        fprintf(stderr, "Error: Failed to write %s\n", path);
+        // Only a regular file: --output may name a link or a device, which is not ours to delete.
+        struct stat st;
+        if (lstat(path, &st) == 0 && S_ISREG(st.st_mode)) unlink(path);
+        return -1;
+    }
+    return 0;
 }
 
 static int countChars(const char *str) {
@@ -1224,6 +1247,9 @@ static void printUsage(const char *prog) {
     fprintf(stderr, "  --version   Print the version and exit\n");
 }
 
+// parseCodepoint's answer for U+ or 0x input above U+10FFFF.
+static const uint32_t kInvalidCodepoint = 0xFFFFFFFFu;
+
 static uint32_t parseCodepoint(const char *str) {
     if (str == NULL) return 0;
     size_t len = strlen(str);
@@ -1241,6 +1267,9 @@ static uint32_t parseCodepoint(const char *str) {
     char *endptr;
     unsigned long val = strtoul(hexStart, &endptr, 16);
     if (*endptr != '\0') return 0;
+    // Unicode ends at U+10FFFF; a larger value was cut to 32 bits before (0x100000041 became
+    // 'A'). Report it as invalid instead.
+    if (val > 0x10FFFF) return kInvalidCodepoint;
     return (uint32_t)val;
 }
 
@@ -1526,8 +1555,9 @@ int main(int argc, const char *argv[]) {
         return 0;
     }
 
-    if (size <= 0) {
-        fprintf(stderr, "Error: invalid or missing size\n");
+    // isfinite: strtod accepts "nan" and "inf", and NaN passes a "<= 0" test.
+    if (!isfinite(size) || size <= 0 || size > 100000) {
+        fprintf(stderr, "Error: invalid or missing size (a number of pixels up to 100000)\n");
         printUsage(argv[0]);
         return 1;
     }
@@ -1578,6 +1608,10 @@ int main(int argc, const char *argv[]) {
         fprintf(stderr, "Codepoint: 0x%lX\n", (unsigned long)codepoint);
     } else {
         codepoint = parseCodepoint(charInput);
+        if (codepoint == kInvalidCodepoint) {
+            fprintf(stderr, "Error: '%s' is above U+10FFFF, the last Unicode code point\n", charInput);
+            return 1;
+        }
         if (codepoint > 0) {
             isCodepointInput = 1;
             fprintf(stderr, "Codepoint: 0x%lX\n", (unsigned long)codepoint);
@@ -1723,14 +1757,10 @@ int main(int argc, const char *argv[]) {
         }
 
         if (output != NULL && !outputIsDir && numChars == 1) {
-            FILE *fp = fopen(output, "w");
-            if (fp == NULL) {
-                fprintf(stderr, "Error: Cannot open file %s for writing\n", output);
+            if (writeSVGFile(output, size, scaledBounds, svgd) != 0) {
                 CFRelease(font);
                 return 1;
             }
-            writeSVG(fp, size, scaledBounds, svgd);
-            fclose(fp);
             emitted++;
             printf("SVG saved to %s\n", output);
         } else if (printToStdout) {
@@ -1770,14 +1800,10 @@ int main(int argc, const char *argv[]) {
                 filename[sizeof(filename) - 1] = '\0';
             }
 
-            FILE *fp = fopen(filename, "w");
-            if (fp == NULL) {
-                fprintf(stderr, "Error: Cannot open file %s for writing\n", filename);
+            if (writeSVGFile(filename, size, scaledBounds, svgd) != 0) {
                 CFRelease(font);
                 return 1;
             }
-            writeSVG(fp, size, scaledBounds, svgd);
-            fclose(fp);
             emitted++;
 
             printf("SVG saved to %s\n", filename);
