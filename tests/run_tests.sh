@@ -554,6 +554,37 @@ else
 fi
 
 echo ""
+echo "=== Test 41: characters that end inside a UTF-8 sequence are decoded within the string ==="
+# "A" then a lone lead byte of a 3-byte (\342) and a 4-byte (\360) sequence.
+# Expect: A is written, the broken sequence counts as one character with no
+# glyph (exit 1, an ordinary failure), and nothing past the string is read.
+T41_OK=1
+for T41_LEAD in '\342' '\360'; do
+    T41_DIR="$TEST_DIR/utf8_trunc_$T41_LEAD"
+    T41_DIR="${T41_DIR//\\/}"
+    /bin/mkdir -p "$T41_DIR"
+    T41_STATUS=0
+    "$BIN_DIR/glyphsvg" --font=Helvetica "$(printf "A$T41_LEAD")" 100 --output="$T41_DIR/" >/dev/null 2>&1 || T41_STATUS=$?
+    T41_COUNT="$(/bin/ls "$T41_DIR" | /usr/bin/wc -l | /usr/bin/tr -d ' ')"
+    if [ "$T41_STATUS" != "1" ] || [ ! -f "$T41_DIR/U+41_0.svg" ] || [ "$T41_COUNT" != "1" ]; then
+        T41_OK=0
+        echo "(lead $T41_LEAD: status $T41_STATUS, $T41_COUNT file(s))"
+    fi
+done
+if [ "$T41_OK" = "1" ]; then report 0; else report 1; fi
+
+echo ""
+echo "=== Test 42: a symbol name that is not valid UTF-8 is refused, not a crash ==="
+T42_STATUS=0
+"$BIN_DIR/glyphsvg" "$(printf 'star\377')" bold 64 >/dev/null 2>"$TEST_DIR/bad_utf8_name.err" || T42_STATUS=$?
+if [ "$T42_STATUS" = "1" ] && grep -q "not valid UTF-8" "$TEST_DIR/bad_utf8_name.err"; then
+    report 0
+else
+    report 1
+    echo "(status $T42_STATUS)"
+fi
+
+echo ""
 if [ "$FAILURES" -eq 0 ]; then
     echo "=== All tests passed ==="
 else

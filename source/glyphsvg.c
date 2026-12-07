@@ -80,6 +80,10 @@ static uint32_t getCodepointForName(const char *name) {
         return 0;
     }
     CFStringRef key = CFStringCreateWithCString(NULL, name, kCFStringEncodingUTF8);
+    if (key == NULL) {
+        fprintf(stderr, "Error: symbol name is not valid UTF-8\n");
+        return 0;
+    }
     CFNumberRef value = (CFNumberRef)CFDictionaryGetValue(mappingsDict, key);
     CFRelease(key);
     if (value == NULL || CFGetTypeID(value) != CFNumberGetTypeID()) {
@@ -192,6 +196,44 @@ static CTFontRef createFont(const char *customFont, const char *weight) {
     return font;
 }
 
+// Decodes the UTF-8 sequence at p. Returns how many bytes it takes: 0 only at the
+// terminating NUL, 1 for a malformed sequence (whose code point is reported as 0).
+// Each continuation byte is checked before the next one is read, so a string that
+// ends inside a sequence is never read past its NUL.
+static size_t utf8Next(const unsigned char *p, uint32_t *outCp) {
+    *outCp = 0;
+    if (p[0] == '\0') {
+        return 0;
+    }
+    if ((p[0] & 0x80) == 0) {
+        *outCp = p[0];
+        return 1;
+    }
+
+    size_t len;
+    uint32_t cp;
+    if ((p[0] & 0xE0) == 0xC0) {
+        len = 2;
+        cp = p[0] & 0x1F;
+    } else if ((p[0] & 0xF0) == 0xE0) {
+        len = 3;
+        cp = p[0] & 0x0F;
+    } else if ((p[0] & 0xF8) == 0xF0) {
+        len = 4;
+        cp = p[0] & 0x07;
+    } else {
+        return 1; // a stray continuation byte or an invalid lead byte
+    }
+    for (size_t i = 1; i < len; i++) {
+        if ((p[i] & 0xC0) != 0x80) {
+            return 1; // truncated sequence: also stops at a NUL
+        }
+        cp = (cp << 6) | (p[i] & 0x3F);
+    }
+    *outCp = cp;
+    return len;
+}
+
 static void getCharLabel(const char *charString, int charIdx, uint32_t *outCp, char *outLabel, size_t labelSize) {
     *outCp = 0;
     outLabel[0] = '\0';
@@ -201,38 +243,26 @@ static void getCharLabel(const char *charString, int charIdx, uint32_t *outCp, c
     }
 
     const unsigned char *p = (const unsigned char *)charString;
-    int idx = 0;
-    while (idx < charIdx && *p) {
-        if ((*p & 0x80) == 0) {
-            p++;
-        } else if ((*p & 0xE0) == 0xC0) {
-            p += 2;
-        } else if ((*p & 0xF0) == 0xE0) {
-            p += 3;
-        } else if ((*p & 0xF8) == 0xF0) {
-            p += 4;
-        } else {
-            p++;
+    uint32_t cp;
+    for (int idx = 0; idx < charIdx; idx++) {
+        size_t step = utf8Next(p, &cp);
+        if (step == 0) {
+            return;
         }
-        idx++;
+        p += step;
     }
 
-    if (*p == '\0') {
-        return;
+    size_t len = utf8Next(p, &cp);
+    if (len == 0 || cp == 0) {
+        return; // end of string, or a malformed sequence: no code point, no label
     }
-
-    if ((*p & 0x80) == 0) {
-        *outCp = *p;
-        snprintf(outLabel, labelSize, "U+%02X", *outCp);
-    } else if ((*p & 0xE0) == 0xC0) {
-        *outCp = ((uint32_t)(p[0] & 0x1F) << 6) | ((uint32_t)(p[1] & 0x3F));
-        snprintf(outLabel, labelSize, "U+%02X", *outCp);
-    } else if ((*p & 0xF0) == 0xE0) {
-        *outCp = ((uint32_t)(p[0] & 0x0F) << 12) | ((uint32_t)(p[1] & 0x3F) << 6) | ((uint32_t)(p[2] & 0x3F));
-        snprintf(outLabel, labelSize, "U+%04X", *outCp);
-    } else if ((*p & 0xF8) == 0xF0) {
-        *outCp = ((uint32_t)(p[0] & 0x07) << 18) | ((uint32_t)(p[1] & 0x3F) << 12) | ((uint32_t)(p[2] & 0x3F) << 6) | ((uint32_t)(p[3] & 0x3F));
-        snprintf(outLabel, labelSize, "U+%06X", *outCp);
+    *outCp = cp;
+    if (len <= 2) {
+        snprintf(outLabel, labelSize, "U+%02X", cp);
+    } else if (len == 3) {
+        snprintf(outLabel, labelSize, "U+%04X", cp);
+    } else {
+        snprintf(outLabel, labelSize, "U+%06X", cp);
     }
 }
 
@@ -246,18 +276,10 @@ static void writeSVG(FILE *fp, double size, CGRect bounds, const char *pathD) {
 static int countChars(const char *str) {
     int count = 0;
     const unsigned char *p = (const unsigned char *)str;
-    while (*p) {
-        if ((*p & 0x80) == 0) {
-            p++;
-        } else if ((*p & 0xE0) == 0xC0) {
-            p += 2;
-        } else if ((*p & 0xF0) == 0xE0) {
-            p += 3;
-        } else if ((*p & 0xF8) == 0xF0) {
-            p += 4;
-        } else {
-            p++;
-        }
+    uint32_t cp;
+    size_t step;
+    while ((step = utf8Next(p, &cp)) != 0) {
+        p += step;
         count++;
     }
     return count;
@@ -1564,6 +1586,11 @@ int main(int argc, const char *argv[]) {
 
         if (charString != NULL) {
             getCharLabel(charString, charIdx, &cp, charLabel, sizeof(charLabel));
+            if (cp == 0) {
+                fprintf(stderr, "Error: character %d is not valid UTF-8\n", charIdx + 1);
+                missing++;
+                continue;
+            }
         }
 
         // CTFontGetGlyphsForCharacters writes one glyph per UTF-16 unit, so a

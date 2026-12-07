@@ -31,6 +31,10 @@ int main(int argc, const char *argv[]) {
         }
         names = tmp;
         names[namesCount] = strdup(line);
+        if (names[namesCount] == NULL) {
+            fprintf(stderr, "Error: Out of memory\n");
+            return 1;
+        }
         namesCount++;
     }
     fclose(fp);
@@ -56,7 +60,8 @@ int main(int argc, const char *argv[]) {
     
     CFMutableDictionaryRef dict = CFDictionaryCreateMutable(kCFAllocatorDefault, namesCount, &kCFCopyStringDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
     
-    for (size_t i = 0; i < namesCount && i * 4 < symbolsSize; i++) {
+    // Each symbol is one 4-byte UTF-8 sequence; a short last record is ignored.
+    for (size_t i = 0; i < namesCount && i * 4 + 3 < symbolsSize; i++) {
         unsigned char b1 = symbolsData[i * 4];
         unsigned char b2 = symbolsData[i * 4 + 1];
         unsigned char b3 = symbolsData[i * 4 + 2];
@@ -64,6 +69,10 @@ int main(int argc, const char *argv[]) {
         uint32_t codepoint = ((b1 & 0x07) << 18) | ((b2 & 0x3f) << 12) | ((b3 & 0x3f) << 6) | (b4 & 0x3f);
         
         CFStringRef key = CFStringCreateWithCString(kCFAllocatorDefault, names[i], kCFStringEncodingUTF8);
+        if (key == NULL) {
+            fprintf(stderr, "Error: name on line %zu of %s is not valid UTF-8\n", i + 1, namesFile);
+            return 1;
+        }
         CFNumberRef value = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type, &codepoint);
         CFDictionarySetValue(dict, key, value);
         CFRelease(key);
@@ -84,8 +93,13 @@ int main(int argc, const char *argv[]) {
         return 1;
     }
     
-    fwrite(CFDataGetBytePtr(plistData), 1, CFDataGetLength(plistData), fp);
-    fclose(fp);
-    
+    size_t plistSize = (size_t)CFDataGetLength(plistData);
+    size_t written = fwrite(CFDataGetBytePtr(plistData), 1, plistSize, fp);
+    int closeStatus = fclose(fp);
+    if (written != plistSize || closeStatus != 0) {
+        fprintf(stderr, "Error: Failed to write %s\n", outputFile);
+        return 1;
+    }
+
     return 0;
 }
