@@ -619,6 +619,36 @@ static CTFontRef createFontFromPath(const char *path, AxisRequest *reqs, int nRe
     return font;
 }
 
+// Writes a value that came from a font, a manifest or a path with every control
+// character replaced by '?': bytes below 0x20, 0x7F, and the UTF-8 forms of U+0085,
+// U+2028 and U+2029, which some readers also treat as line breaks. --info is read
+// line by line, so a value must never be able to start a line of its own.
+static void fputsClean(const char *s, FILE *fp) {
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        if (*p < 0x20 || *p == 0x7F) {
+            fputc('?', fp);
+            p++;
+        } else if (p[0] == 0xC2 && p[1] == 0x85) {
+            fputc('?', fp);
+            p += 2;
+        } else if (p[0] == 0xE2 && p[1] == 0x80 && (p[2] == 0xA8 || p[2] == 0xA9)) {
+            fputc('?', fp);
+            p += 3;
+        } else {
+            fputc(*p, fp);
+            p++;
+        }
+    }
+}
+
+// "<label>: <value>" on stdout, the value cleaned by fputsClean.
+static void printInfoLine(const char *label, const char *value) {
+    printf("%s: ", label);
+    fputsClean(value, stdout);
+    putchar('\n');
+}
+
 // Prints "axis: <tag> <min> <default> <max> <name>" for every axis in an array
 // returned by CTFontCopyVariationAxes. The caller owns the array, because it
 // also needs the axis count before these lines are printed.
@@ -635,13 +665,18 @@ static void printAxisLines(CFArrayRef axes) {
         axisNumber(axis, kCTFontVariationAxisMaximumValueKey, &maxValue);
         char tag[5];
         axisTagToString((uint32_t)identifier, tag);
+        for (int t = 0; t < 4; t++) {
+            if (tag[t] < 0x20 || tag[t] > 0x7E) tag[t] = '?';  // a tag is 4 printable ASCII bytes
+        }
 
         char axisName[128] = {0};
         CFStringRef nameRef = (CFStringRef)CFDictionaryGetValue(axis, kCTFontVariationAxisNameKey);
         if (nameRef != NULL && CFGetTypeID(nameRef) == CFStringGetTypeID()) {
             CFStringGetCString(nameRef, axisName, sizeof(axisName), kCFStringEncodingUTF8);
         }
-        printf("axis: %s %g %g %g %s\n", tag, minValue, defValue, maxValue, axisName);
+        printf("axis: %s %g %g %g ", tag, minValue, defValue, maxValue);
+        fputsClean(axisName, stdout);
+        putchar('\n');
     }
 }
 
@@ -1025,6 +1060,7 @@ static int resolveGlyphSet(const char *setName, const char *faceArg,
                            const char *weightSpec, double weightValue, GlyphSet *set) {
     char candidates[MAX_SET_CANDIDATES][1200];
     int nCandidates = 0;
+    int implicitCandidate = -1;  // the candidate under the current directory, if any
     char displayName[64];
     snprintf(displayName, sizeof(displayName), "%s", setName);
 
@@ -1046,6 +1082,8 @@ static int resolveGlyphSet(const char *setName, const char *faceArg,
         char roots[MAX_SET_ROOTS][1024];
         int nRoots = collectSetRoots(roots, MAX_SET_ROOTS);
         for (int i = 0; i < nRoots && nCandidates < MAX_SET_CANDIDATES; i++) {
+            // collectSetRoots always adds "." last: remember which candidate it is.
+            if (i == nRoots - 1) implicitCandidate = nCandidates;
             snprintf(candidates[nCandidates++], 1200, "%s/%s", roots[i], setName);
         }
     }
@@ -1057,6 +1095,12 @@ static int resolveGlyphSet(const char *setName, const char *faceArg,
         for (int i = 0; i < nCandidates; i++) {
             if (!loadGlyphSet(displayName, candidates[i], set)) continue;
             if (pass == 0 && !setHasRequestedFace(set, faceArg, weightSpec, weightValue)) continue;
+            if (i == implicitCandidate) {
+                // The current directory is searched without being named; say so,
+                // so a set picked up from wherever the command ran is never silent.
+                fprintf(stderr, "Note: set '%s' taken from the current directory (%s)\n",
+                        displayName, candidates[i]);
+            }
             return 1;
         }
     }
@@ -1065,7 +1109,8 @@ static int resolveGlyphSet(const char *setName, const char *faceArg,
 
 static void printFaceList(FILE *fp, const GlyphSet *set) {
     for (int i = 0; i < set->nFaces; i++) {
-        fprintf(fp, "%s%s", (i > 0) ? " " : "", set->faces[i].name);
+        if (i > 0) fputc(' ', fp);
+        fputsClean(set->faces[i].name, fp);
     }
     fprintf(fp, "\n");
 }
@@ -1448,18 +1493,18 @@ int main(int argc, const char *argv[]) {
 
     if (infoMode) {
         if (mode == MODE_GLYPH_SET) {
-            printf("set: %s\n", set.name);
-            if (set.title[0] != '\0') printf("title: %s\n", set.title);
-            if (set.license[0] != '\0') printf("license: %s\n", set.license);
-            if (set.kind[0] != '\0') printf("kind: %s\n", set.kind);
-            printf("dir: %s\n", set.dir);
+            printInfoLine("set", set.name);
+            if (set.title[0] != '\0') printInfoLine("title", set.title);
+            if (set.license[0] != '\0') printInfoLine("license", set.license);
+            if (set.kind[0] != '\0') printInfoLine("kind", set.kind);
+            printInfoLine("dir", set.dir);
             printf("faces: ");
             printFaceList(stdout, &set);
-            printf("face: %s\n", face->name);
+            printInfoLine("face", face->name);
         }
-        printf("font: %s\n", ttfPath);
-        if (cpPath[0] != '\0') printf("codepoints: %s\n", cpPath);
-        if (metadataPath[0] != '\0' && isRegularFile(metadataPath)) printf("metadata: %s\n", metadataPath);
+        printInfoLine("font", ttfPath);
+        if (cpPath[0] != '\0') printInfoLine("codepoints", cpPath);
+        if (metadataPath[0] != '\0' && isRegularFile(metadataPath)) printInfoLine("metadata", metadataPath);
 
         CTFontRef infoFont = createFontFromPath(ttfPath, NULL, 0, NULL);
         if (infoFont == NULL) return 1;
@@ -1469,7 +1514,7 @@ int main(int argc, const char *argv[]) {
             CFStringGetCString(psNameRef, psName, sizeof(psName), kCFStringEncodingUTF8);
             CFRelease(psNameRef);
         }
-        if (psName[0] != '\0') printf("postscript-name: %s\n", psName);
+        if (psName[0] != '\0') printInfoLine("postscript-name", psName);
         printf("glyphs: %ld\n", (long)CTFontGetGlyphCount(infoFont));
         // Printed before the axis lines so a parser can stop reading at "variable: no".
         CFArrayRef axes = CTFontCopyVariationAxes(infoFont);

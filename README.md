@@ -69,7 +69,9 @@ Arguments: `--set=<name|dir> [--face=<face>] <name> [<weight>] <size>`
 
 A set given with a `/` in it is a directory path, used as given. A bare name is
 looked up as `<root>/<name>/` under each colon-separated entry of
-`$GLYPHSVG_SET_PATH`, then under the current directory - and nowhere else. The tool
+`$GLYPHSVG_SET_PATH`, then under the current directory - and nowhere else. A set
+found under the current directory is reported on stderr (`Note: set 'mdi' taken from
+the current directory (./mdi)`), so it is never picked up silently. The tool
 does not walk up from its own executable or search a user library directory:
 naming the data is the caller's job, and a tool that guesses at other locations is
 one that can quietly render from a set nobody asked for.
@@ -254,6 +256,11 @@ axis: GRAD -50 0 200 Grade
 axis: opsz 20 24 48 Optical Size
 axis: wght 100 400 700 Weight
 ```
+
+Every value is printed on one line: control characters from a font, a manifest or a
+path (and the Unicode line and paragraph separators) are replaced by `?`, so a value
+cannot start a line of its own. The set-level keys come first; a parser should keep
+the first value it sees for each key other than `axis`, which repeats once per axis.
 
 Each `axis:` line is `<tag> <min> <default> <max> <name>`. A static font reports
 `variable: no` and no axis lines, so a UI can offer a face list instead of a weight

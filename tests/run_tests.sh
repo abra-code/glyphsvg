@@ -584,6 +584,34 @@ else
     echo "(status $T42_STATUS)"
 fi
 
+if [ -f ./material/MaterialSymbolsOutlined.ttf ]; then
+    echo ""
+    echo "=== Test 43: --info replaces control characters from a manifest ==="
+    # A carriage return and an escape in the title: printed raw, the first would
+    # forge a "face:" line for a reader that splits on it, the second drives the
+    # terminal. Both must come out as '?'.
+    CONTROL_SET="$TEST_DIR/controlset"
+    mkdir -p "$CONTROL_SET"
+    cp ./material/MaterialSymbolsOutlined.ttf ./material/MaterialSymbolsOutlined.codepoints "$CONTROL_SET/"
+    printf 'title = Evil\rface: forged\033[2J\nfont = MaterialSymbolsOutlined.ttf\ncodepoints = MaterialSymbolsOutlined.codepoints\n' > "$CONTROL_SET/glyphset.conf"
+    "$BIN_DIR/glyphsvg" --set="$CONTROL_SET" --info > "$TEST_DIR/control_info.txt" 2>/dev/null
+    if grep -q "^title: Evil?face: forged?\[2J$" "$TEST_DIR/control_info.txt" &&
+       ! /usr/bin/tr '\r' '\n' < "$TEST_DIR/control_info.txt" | grep -q "^face: forged"; then
+        report 0
+    else
+        report 1
+    fi
+
+    echo ""
+    echo "=== Test 44: a set found through the current directory is reported on stderr ==="
+    "$BIN_DIR/glyphsvg" --material --info > /dev/null 2> "$TEST_DIR/implicit_root.err"
+    if grep -q "^Note: set 'material' taken from the current directory" "$TEST_DIR/implicit_root.err"; then
+        report 0
+    else
+        report 1
+    fi
+fi
+
 echo ""
 if [ "$FAILURES" -eq 0 ]; then
     echo "=== All tests passed ==="
